@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Disc Golf Doubles Event Sign-up</title>
+    <style>
+        body{font-family:Arial,sans-serif;line-height:1.6;padding:10px;max-width:900px;margin:0 auto;}
+        h1,h2{color:#333;}
+        input,button{margin:5px 0;padding:8px;width:100%;box-sizing:border-box;}
+        button{cursor:pointer;background:#4CAF50;color:#fff;border:none;}
+        button:hover{background:#45a049;}
+        .player-lists{display:flex;gap:20px;}
+        .player-list{flex:1;}
+        .player-item{display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;}
+        .button-group{display:flex;flex-wrap:wrap;gap:5px;margin-top:20px;}
+        .button-group button{flex:1 0 45%;}
+        .pool-buttons{display:flex;gap:5px;}
+        .pool-buttons button{flex:1;transition:all .3s;}
+        .pool-buttons button.active{background:#1E5631;color:#fff;transform:scale(1.05);box-shadow:0 0 10px rgba(30,86,49,.5);}
+        .update-delete-buttons{display:flex;gap:3px;}
+        .update-button{background:#4CAF50;}
+        .delete-button{background:#FF5733;}
+        .delete-button:hover{background:#C70039;}
+        .delete-all-button{background:#FF5733;}
+        .team-assignments{margin-top:20px;}
+        .card{border:1px solid #ddd;margin-bottom:10px;padding:10px;}
+        .card-header{background:#f0f0f0;padding:5px;font-weight:bold;}
+        .team{margin:5px 0;padding:5px;background:#f9f9f9;}
+        .team-header{font-weight:bold;color:#4CAF50;margin-bottom:5px;}
+        .player{display:flex;justify-content:space-between;}
+        .pool{font-weight:bold;margin-right:5px;}
+        #payoutResults{margin-top:20px;}
+        #fileInput{display:none;}
+        .bye-notice{color:#d32f2f;font-style:italic;font-size:0.9em;}
+        .unassigned-warning{background:#ffebee;padding:10px;border:2px solid #d32f2f;border-radius:5px;margin-top:20px;}
+        .team.bye-team{border:2px solid #d32f2f;background:#fff5f5;}
+    </style>
+</head>
+<body>
+    <h1>Disc Golf Doubles Event Sign-up</h1>
+
+    <form id="addPlayerForm">
+        <input type="text" id="playerName" placeholder="Player Name" required>
+        <div class="pool-buttons">
+            <button type="button" class="pool-selection" data-pool="A">A Pool</button>
+            <button type="button" class="pool-selection" data-pool="B">B Pool</button>
+        </div>
+        <input type="hidden" id="playerPool" required>
+        <button type="submit" id="submitButton">Add Player</button>
+    </form>
+
+    <div class="player-lists">
+        <div class="player-list">
+            <h2>A Pool Players</h2>
+            <div id="aPlayerList"></div>
+            <p>Total A: <span id="aCount">0</span></p>
+        </div>
+        <div class="player-list">
+            <h2>B Pool Players</h2>
+            <div id="bPlayerList"></div>
+            <p>Total B: <span id="bCount">0</span></p>
+        </div>
+    </div>
+
+    <p>Total Players: <span id="totalCount">0</span></p>
+
+    <div class="button-group">
+        <button id="deleteAllPlayers" class="delete-all-button">Delete All Players</button>
+        <button id="saveData">Save Data (download JSON)</button>
+        <button id="loadData">Load Data (choose file)</button>
+        <input type="file" id="fileInput" accept=".json">
+        <button id="assignPartners">Assign Partners</button>
+        <button id="calculatePayout">Calculate Payout</button>
+    </div>
+
+    <div id="teamAssignments" class="team-assignments"></div>
+    <div id="unassignedPlayer"></div>
+    <div id="payoutResults"></div>
+
+    <script>
+        // -----------------------------------------------------------------
+        // Global state
+        // -----------------------------------------------------------------
+        let players = [];
+        let partnerships = [];
+        let cards = [];
+        let selectedPlayerIndex = null;
+        let unassignedPlayer = null;
+
+        // -----------------------------------------------------------------
+        // DOM references
+        // -----------------------------------------------------------------
+        const addForm      = document.getElementById('addPlayerForm');
+        const aList        = document.getElementById('aPlayerList');
+        const bList        = document.getElementById('bPlayerList');
+        const aCount       = document.getElementById('aCount');
+        const bCount       = document.getElementById('bCount');
+        const totalCount   = document.getElementById('totalCount');
+        const teamDiv      = document.getElementById('teamAssignments');
+        const unassignedDiv = document.getElementById('unassignedPlayer');
+        const poolBtns     = document.querySelectorAll('.pool-selection');
+        const fileInput    = document.getElementById('fileInput');
+
+        // -----------------------------------------------------------------
+        // Auto-save to localStorage
+        // -----------------------------------------------------------------
+        function saveToLocalStorage() {
+            const data = {players, partnerships, cards, unassignedPlayer};
+            localStorage.setItem('discGolfEvent', JSON.stringify(data));
+        }
+
+        function loadFromLocalStorage() {
+            const raw = localStorage.getItem('discGolfEvent');
+            if (!raw) return;
+            try {
+                const data = JSON.parse(raw);
+                players = data.players || [];
+                partnerships = data.partnerships || [];
+                cards = data.cards || [];
+                unassignedPlayer = data.unassignedPlayer || null;
+                refreshPlayerLists();
+                if (cards.length) renderCards();
+                if (unassignedPlayer) renderUnassigned();
+            } catch (e) {
+                console.error('Failed to load local data:', e);
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // Timestamp for filename
+        // -----------------------------------------------------------------
+        function getTimestampForFilename() {
+            const now = new Date();
+            const pad = n => n.toString().padStart(2, '0');
+            return `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+        }
+
+        // -----------------------------------------------------------------
+        // Pool buttons
+        // -----------------------------------------------------------------
+        poolBtns.forEach(btn => {
+            btn.addEventListener('click', () => {
+                const pool = btn.dataset.pool;
+                const hidden = document.getElementById('playerPool');
+                if (hidden.value === pool) {
+                    hidden.value = '';
+                    poolBtns.forEach(b => b.classList.remove('active'));
+                } else {
+                    hidden.value = pool;
+                    poolBtns.forEach(b => b.classList.remove('active'));
+                    btn.classList.add('active');
+                }
+            });
+        });
+
+        // -----------------------------------------------------------------
+        // UI updates
+        // -----------------------------------------------------------------
+        function refreshPlayerLists() {
+            const render = (pool, container) => {
+                container.innerHTML = players
+                    .filter(p => p.pool === pool)
+                    .map(p => {
+                        const idx = players.indexOf(p);
+                        return `<div class="player-item">
+                                    <span class="player-name">${p.name}</span>
+                                    <div class="update-delete-buttons">
+                                        <button class="update-button" onclick="editPlayer(${idx})">Update</button>
+                                        <button class="delete-button" onclick="deletePlayer(${idx})">Delete</button>
+                                    </div>
+                                </div>`;
+                    })
+                    .join('');
+            };
+            render('A', aList);
+            render('B', bList);
+            aCount.textContent = players.filter(p => p.pool === 'A').length;
+            bCount.textContent = players.filter(p => p.pool === 'B').length;
+            totalCount.textContent = players.length;
+        }
+
+        function renderUnassigned() {
+            if (!unassignedPlayer) {
+                unassignedDiv.innerHTML = '';
+                return;
+            }
+            unassignedDiv.innerHTML = `
+                <div class="unassigned-warning">
+                    <strong>Unassigned Player (Bye):</strong> 
+                    <span class="pool">${unassignedPlayer.pool}:</span> ${unassignedPlayer.name}
+                    <br><em>Not enough full teams to form a card with 2+ teams.</em>
+                </div>`;
+        }
+
+        // -----------------------------------------------------------------
+        // Add / Edit / Delete
+        // -----------------------------------------------------------------
+        addForm.addEventListener('submit', e => {
+            e.preventDefault();
+            const name = document.getElementById('playerName').value.trim();
+            const pool = document.getElementById('playerPool').value;
+            if (!pool) return alert('Select a pool');
+            if (!name) return alert('Enter a name');
+
+            if (selectedPlayerIndex !== null) {
+                players[selectedPlayerIndex] = {name, pool};
+                selectedPlayerIndex = null;
+                document.getElementById('submitButton').textContent = 'Add Player';
+            } else {
+                if (players.some(p => p.name.toLowerCase() === name.toLowerCase()))
+                    return alert('Name already exists');
+                players.push({name, pool});
+            }
+
+            addForm.reset();
+            document.getElementById('playerPool').value = '';
+            poolBtns.forEach(b => b.classList.remove('active'));
+            refreshPlayerLists();
+            saveToLocalStorage();
+        });
+
+        window.editPlayer = idx => {
+            const p = players[idx];
+            document.getElementById('playerName').value = p.name;
+            document.getElementById('playerPool').value = p.pool;
+            poolBtns.forEach(b => b.classList.toggle('active', b.dataset.pool === p.pool));
+            selectedPlayerIndex = idx;
+            document.getElementById('submitButton').textContent = 'Update Player';
+        };
+
+        window.deletePlayer = idx => {
+            if (confirm('Delete this player?')) {
+                players.splice(idx, 1);
+                refreshPlayerLists();
+                saveToLocalStorage();
+            }
+        };
+
+        document.getElementById('deleteAllPlayers').addEventListener('click', () => {
+            if (confirm('Delete **ALL** players and teams?')) {
+                players = []; partnerships = []; cards = []; unassignedPlayer = null;
+                refreshPlayerLists();
+                teamDiv.innerHTML = '';
+                unassignedDiv.innerHTML = '';
+                document.getElementById('payoutResults').innerHTML = '';
+                saveToLocalStorage();
+            }
+        });
+
+        // -----------------------------------------------------------------
+        // SAVE TO FILE
+        // -----------------------------------------------------------------
+        document.getElementById('saveData').addEventListener('click', () => {
+            const data = {players, partnerships, cards, unassignedPlayer};
+            const timestamp = getTimestampForFilename();
+            const blob = new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'});
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `disc-golf-event-${timestamp}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+        });
+
+        // -----------------------------------------------------------------
+        // LOAD FROM FILE
+        // -----------------------------------------------------------------
+        document.getElementById('loadData').addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', e => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = ev => {
+                try {
+                    const data = JSON.parse(ev.target.result);
+                    players = data.players || [];
+                    partnerships = data.partnerships || [];
+                    cards = data.cards || [];
+                    unassignedPlayer = data.unassignedPlayer || null;
+                    refreshPlayerLists();
+                    if (cards.length) renderCards();
+                    renderUnassigned();
+                    saveToLocalStorage();
+                    alert('Data loaded from file.');
+                } catch (err) {
+                    alert('Invalid file: ' + err.message);
+                }
+            };
+            reader.readAsText(file);
+            fileInput.value = '';
+        });
+
+        // -----------------------------------------------------------------
+        // PARTNER & CARD ASSIGNMENT — MIN 2 TEAMS PER CARD
+        // -----------------------------------------------------------------
+        document.getElementById('assignPartners').addEventListener('click', () => {
+            let a = players.filter(p => p.pool === 'A').sort(() => Math.random() - .5);
+            let b = players.filter(p => p.pool === 'B').sort(() => Math.random() - .5);
+            const fullTeams = [];
+            let byePlayer = null;
+
+            // Pair A + B
+            while (a.length && b.length) fullTeams.push([a.shift(), b.shift()]);
+
+            // Pair remaining A
+            while (a.length >= 2) fullTeams.push([a.shift(), a.shift()]);
+            if (a.length === 1) byePlayer = a.shift();
+
+            // Pair remaining B
+            while (b.length >= 2) fullTeams.push([b.shift(), b.shift()]);
+            if (b.length === 1 && !byePlayer) byePlayer = b.shift();
+
+            // Shuffle full teams
+            fullTeams.sort(() => Math.random() - .5);
+
+            const totalFullTeams = fullTeams.length;
+            unassignedPlayer = null;
+
+            if (totalFullTeams === 0 && byePlayer) {
+                unassignedPlayer = byePlayer;
+                cards = [];
+            } else {
+                const MAX_CARDS = 18;
+                const MIN_TEAMS_PER_CARD = 2;
+                const maxPossibleCards = Math.floor(totalFullTeams / MIN_TEAMS_PER_CARD);
+                const numCards = Math.min(MAX_CARDS, maxPossibleCards);
+
+                const base = Math.floor(totalFullTeams / numCards);
+                const extra = totalFullTeams % numCards;
+
+                cards = [];
+                let idx = 0;
+                for (let i = 0; i < numCards; i++) {
+                    const size = base + (i < extra ? 1 : 0);
+                    cards.push(fullTeams.slice(idx, idx + size));
+                    idx += size;
+                }
+
+                // Only add bye if last card has >= 2 teams
+                if (byePlayer && cards.length > 0 && cards[cards.length - 1].length >= 2) {
+                    cards[cards.length - 1].push([byePlayer, null]);
+                } else if (byePlayer) {
+                    unassignedPlayer = byePlayer;
+                }
+            }
+
+            renderCards();
+            renderUnassigned();
+            saveToLocalStorage();
+        });
+
+        function renderCards() {
+            teamDiv.innerHTML = '<h3>Team Assignments:</h3>';
+            if (cards.length === 0) {
+                teamDiv.innerHTML += '<p>No cards created.</p>';
+                return;
+            }
+            cards.forEach((card, cIdx) => {
+                const isLast = cIdx === cards.length - 1;
+                let html = `<div class="card"><div class="card-header">Card ${cIdx+1} (${card.length} team${card.length > 1 ? 's' : ''})</div>`;
+                if (isLast && card.some(t => t[0] === null || t[1] === null)) {
+                    html += '<div class="bye-notice">This card includes a player with no partner (bye).</div>';
+                }
+                card.forEach((team, tIdx) => {
+                    const isBye = team[0] === null || team[1] === null;
+                    html += `<div class="team ${isBye ? 'bye-team' : ''}">
+                                <div class="team-header">Team ${tIdx+1}${isBye ? ' (BYE)' : ''}</div>
+                                <div class="player">
+                                    ${team[0] ? `<span class="pool">${team[0].pool}:</span>${team[0].name}` : '<em>—</em>'}
+                                </div>
+                                <div class="player">
+                                    ${team[1] ? `<span class="pool">${team[1].pool}:</span>${team[1].name}` : '<em>—</em>'}
+                                </div>
+                             </div>`;
+                });
+                html += '</div>';
+                teamDiv.innerHTML += html;
+            });
+        }
+
+        // -----------------------------------------------------------------
+        // PAYOUT
+        // -----------------------------------------------------------------
+        document.getElementById('calculatePayout').addEventListener('click', () => {
+            const total = players.length;
+            const pot = total * 5;
+            let html = `<h3>Payout Results:</h3>
+                        <p>Total Players: ${total}</p>
+                        <p>Total Pot: $${pot}</p>`;
+
+            if (total < 20) {
+                let first = Math.round(pot * 0.6 / 5) * 5;
+                let second = pot - first;
+                if (second % 5) { second = Math.floor(second/5)*5; first = pot - second; }
+                if (first % 5) { first = Math.ceil(first/5)*5; second = pot - first; }
+                html += `<p>1st: $${first}</p><p>2nd: $${second}</p>`;
+            } else {
+                const third = 10;
+                const remain = pot - third;
+                let first = Math.round(remain * 0.6 / 5) * 5;
+                let second = remain - first;
+                if (second % 5) { second = Math.floor(second/5)*5; first = remain - second; }
+                if (first % 5) { first = Math.ceil(first/5)*5; second = remain - first; }
+                html += `<p>1st: $${first}</p><p>2nd: $${second}</p><p>3rd: $${third}</p>`;
+            }
+            document.getElementById('payoutResults').innerHTML = html;
+        });
+
+        // -----------------------------------------------------------------
+        // Init
+        // -----------------------------------------------------------------
+        loadFromLocalStorage();
+    </script>
+</body>
+</html>
